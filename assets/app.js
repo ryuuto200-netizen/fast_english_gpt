@@ -1,7 +1,7 @@
 import { demo } from './demo.js';
 import { openStorage, read, write } from './storage.js';
 import { defaults, validateBook, bookId, prepareBook, makeChoices, dayKey, analyze,
-  status, statusLabel, filterQuestions, questionCount, orderQuestions, validateBackup } from './quiz.js';
+  status, statusLabel, filterQuestions, questionCount, limitCount, shuffle, validateBackup } from './quiz.js?v=2';
 
 const app = document.querySelector('#app');
 const notice = document.querySelector('#notice');
@@ -19,9 +19,8 @@ let settings = {...defaults};
 let prefs = {theme:'system'};
 let data = {};
 let quiz = null;
-let answerStarted = 0;
+let clockStarted = null;
 let clock = 0;
-let advanceTimer = 0;
 let selectedId = '';
 let query = '';
 let listMode = 'all';
@@ -45,8 +44,8 @@ function rich(value) {
 }
 
 function icon(name) {
-  const symbols = {home:'⌂', quiz:'↗', history:'▤', library:'▥', settings:'⚙', arrow:'→',
-    back:'←', check:'✓', cross:'×', star:'☆', starred:'★', down:'↓', upload:'↑', retry:'↻'};
+  const symbols = {history:'▤', settings:'⚙︎', arrow:'→',
+    back:'←', check:'✓', cross:'×', star:'☆', starred:'★', down:'↓', upload:'↑'};
   return `<span class="icon" aria-hidden="true">${symbols[name]}</span>`;
 }
 
@@ -69,9 +68,15 @@ function useBook(nextBook, nextChannel, nextName, state) {
   channel = nextChannel;
   fileName = nextName;
   data = {...blank(), ...state};
-  settings = {...defaults, ...data.settings};
+  const {type = defaults.type, units = defaults.units, mode = defaults.mode, count = defaults.count} = data.settings;
+  settings = {type, units:units.filter(id => book.units.some(unit => unit.unit === id)), mode, count:limitCount(count)};
   records = analyze(data.attempts);
   quiz = data.quiz?.questions?.every(question => book.byId.has(question.id)) ? data.quiz : null;
+  if (quiz && !Number.isFinite(quiz.totalElapsed)) {
+    const answered = quiz.responses.reduce((sum, response) => sum + response.ms, 0);
+    const unfinished = quiz.responses[quiz.index] ? 0 : (quiz.elapsed || 0);
+    quiz.totalElapsed = answered + unfinished;
+  }
   query = '';
   listMode = 'all';
   page = 0;
@@ -93,28 +98,24 @@ function badge(record) {
 }
 
 function layout(content) {
-  const tabs = [['home','ホーム'], ['quiz','練習'], ['library','問題一覧'], ['history','記録'], ['settings','設定']];
-  const nav = tabs.map(([id,label]) => {
-    const current = view === id || (id === 'quiz' && ['setup','result'].includes(view));
-    const action = id === 'quiz' ? 'setup' : id;
-    return `<button class="nav-link ${current ? 'active' : ''}" data-action="${action}"
-      ${current ? 'aria-current="page"' : ''}>${icon(id)}<span>${label}</span></button>`;
-  }).join('');
-  return `<aside class="rail">
-    <button class="brand" data-action="home"><img src="./assets/icon.png" width="37" height="37" alt=""><span>Fast English</span></button>
-    <nav aria-label="メインメニュー">${nav}</nav>
-    <div class="rail-bottom"><span class="rail-dot"></span><div><strong>${channel === 'demo' ? 'サンプル教材' : 'マイ教材'}</strong>
-      <small>${integer.format(book.items.length)} 問収録</small></div></div>
-  </aside><main id="main" class="main ${view === 'quiz' ? 'quiz-main' : ''}">${content}</main>
+  const header = view === 'quiz' ? '' : `<header class="site-header"><div class="header-inner">
+    <button class="brand" data-action="home" aria-label="Fast English ホーム">
+      <img src="./assets/icon.png" width="30" height="30" alt=""><span>Fast English</span></button>
+    <nav aria-label="メインメニュー">
+      ${button(icon('history')+' 記録','history','link',view === 'history' ? 'aria-current="page"' : '')}
+      ${button(icon('settings')+' 設定','settings','link',view === 'settings' ? 'aria-current="page"' : '')}
+    </nav>
+  </div></header>`;
+  return `${header}<main id="main" class="main ${view}-main">${content}</main>
   <input hidden id="book-input" type="file" accept=".json,application/json">
   <input hidden id="backup-input" type="file" accept=".json,application/json">`;
 }
 
 function render(focus = false) {
   document.documentElement.dataset.theme = prefs.theme;
-  const screens = {home, setup, quiz: quizScreen, result, history, library, settings: settingsScreen};
+  const screens = {home, quiz: quizScreen, result, history, library, settings: settingsScreen};
   app.innerHTML = layout(screens[view]());
-  if (view === 'setup') refreshSetup();
+  if (view === 'home') refreshSetup();
   if (view === 'quiz') paintClock();
   if (focus) app.querySelector('h1')?.focus({preventScroll:true});
 }
@@ -144,33 +145,23 @@ function duration(ms) {
 function home() {
   const today = data.attempts.filter(attempt => dayKey(new Date(attempt.time)) === dayKey());
   const reviewCount = [...records.values()].filter(record => status(record) === 'review').length;
-  const mastered = [...records.values()].filter(record => status(record) === 'mastered').length;
   const canResume = quiz && !quiz.finished;
-  const scope = channel === 'demo' ? 'サンプル' : `Unit ${book.units[0].unit}–${book.units.at(-1).unit}`;
-  return `<header class="home-top"><div><p class="eyebrow">STUDY ROOM</p><h1 tabindex="-1">ダッシュボード</h1></div>
-    <span class="scope-tag">${escape(scope)} <b>·</b> ${integer.format(book.items.length)}問</span></header>
-    <section class="hero"><div class="hero-copy"><p class="eyebrow">英熟語・英文法トレーニング</p>
-    <h2>英語を見て、<br>意味を選ぶ。</h2>
-    <div class="hero-actions">${button('練習を始める '+icon('arrow'),'setup','primary')}
-    ${canResume ? button('続きから再開','resume','hero-secondary') : ''}</div></div>
-    <div class="hero-art" aria-hidden="true"><div class="art-grid"></div><div class="art-slip art-back"></div>
-      <div class="art-slip"><span>ENGLISH</span><strong>Aa</strong><span>日本語</span></div><i>✓</i></div></section>
-    ${channel === 'demo' ? `<section class="import-strip"><div><strong>教材JSONから練習する</strong>
-      <p>初回にファイルを選ぶと、このブラウザに保存されます。</p></div>
-      ${button(icon('upload')+' 教材を読み込む','import','outline')}</section>` : ''}
-    <section class="section"><div class="section-heading"><h2>学習状況</h2>
-    ${button('記録を見る '+icon('arrow'),'history','link')}</div>
-    <div class="stats">${stat('今日の解答',integer.format(today.length)+'<em>問</em>')}
-    ${stat('今日の正答率',percent(today.filter(row => row.outcome === 'correct').length,today.length))}
-    ${stat('学習済み',integer.format(records.size)+'<em> / '+integer.format(book.items.length)+'</em>')}
-    ${stat('習得済み',integer.format(mastered)+'<em>問</em>')}</div></section>
-    <div class="quick-grid">
-      <section class="quick"><span class="quick-icon coral">${icon('retry')}</span>
-      <div><h2>要復習</h2><p>${integer.format(reviewCount)}問 · 直近で間違えた問題</p></div>
-      ${button('復習','review','outline',reviewCount ? '' : 'disabled')}</section>
-      <section class="quick"><span class="quick-icon lavender">${icon('library')}</span>
-      <div><h2>問題一覧</h2><p>番号や意味で検索</p></div>${button('開く','library','outline')}</section>
-    </div>`;
+  const scope = channel === 'demo' ? 'サンプル教材' : 'マイ教材';
+  return `<header class="home-top">
+      <h1 tabindex="-1">練習</h1><span class="scope-tag">${scope} · ${integer.format(book.items.length)}問</span>
+    </header>
+    <dl class="home-stats">
+      <div><dt>今日の解答</dt><dd>${integer.format(today.length)}問</dd></div>
+      <div><dt>今日の正答率</dt><dd>${percent(today.filter(row => row.outcome === 'correct').length,today.length)}</dd></div>
+      <div><dt>要復習</dt><dd>${integer.format(reviewCount)}問</dd></div>
+    </dl>
+    ${setup(canResume)}
+    <div class="home-links" aria-label="教材と復習">
+      ${button('問題一覧','library','outline')}
+      ${button('要復習から出題','review','outline',reviewCount ? '' : 'disabled')}
+      ${channel === 'demo' ? button(icon('upload')+' 教材を読み込む','import','outline') : ''}
+    </div>
+    <div id="dialog-root"></div>`;
 }
 
 function checked(condition) { return condition ? 'checked' : ''; }
@@ -186,83 +177,97 @@ function options(labels, current) {
     ${String(current) === String(value) ? 'selected' : ''}>${escape(label)}</option>`).join('');
 }
 
-function setup() {
-  const presets = ['5','10','20','30','50','100','all'];
-  const custom = !presets.includes(settings.count);
-  const selectedCount = custom ? 'custom' : settings.count;
-  return `${title('PRACTICE','練習設定','出題範囲と問題数を選んでスタート。')}
-    <form id="setup-form" class="settings-layout">
-      <div class="form-stack">
-        <section class="panel form-panel">
-          <h2>出題範囲</h2>
-          <fieldset><legend>教材の種類</legend>${segments('type',[['all','すべて'],['idiom','英熟語'],['grammar','英文法']],settings.type)}</fieldset>
-          <fieldset><legend>教材番号</legend><div class="range-fields">
-          <input class="field" name="from" type="number" min="1" inputmode="numeric" placeholder="最初" aria-label="開始番号" value="${escape(settings.from)}">
-          <span>～</span><input class="field" name="to" type="number" min="1" inputmode="numeric" placeholder="最後" aria-label="終了番号" value="${escape(settings.to)}"></div>
-          <p class="hint">英熟語と英文法にはそれぞれ固有の番号があります。</p></fieldset>
-          <details class="unit-picker"><summary id="unit-summary">Unitを選択</summary>
-          <div class="unit-options">${book.units.map(unit => `<label class="unit"><input type="checkbox" name="unit" value="${unit.unit}"
-            ${checked(settings.units.includes(unit.unit))}><strong>${String(unit.unit).padStart(2,'0')}</strong><span>${escape(unit.title)}</span></label>`).join('')}</div></details>
-          <label class="field-label">学習状況
-            <select class="field" name="mode">${options([['all','すべて'],['new','未学習'],['review','要復習'],
-              ['unmastered','未習得'],['mastered','習得済み'],['favorite','お気に入り']],settings.mode)}</select></label>
-        </section>
-        <section class="panel form-panel">
-          <h2>出題設定</h2>
-          <fieldset><legend>問題数</legend>${segments('count',[...presets.map(n => [n,n === 'all' ? '全問' : n+'問']),['custom','自由入力']],selectedCount)}
-          <label id="custom-wrap" class="field-label compact" ${custom ? '' : 'hidden'}>問題数を入力
-          <input class="field" name="custom" type="number" min="1" max="${book.items.length}" inputmode="numeric" value="${custom ? escape(settings.count) : '20'}"></label></fieldset>
-          <div class="form-columns">
-          <label class="field-label">出題順<select name="order" class="field">${options([['random','ランダム'],['number','番号順']],settings.order)}</select></label>
-          <label class="field-label">1問の制限時間<select name="timer" class="field">${options([[0,'なし'],[3,'3秒'],[5,'5秒'],[10,'10秒'],[-1,'自由入力']],([0,3,5,10].includes(settings.timer) ? settings.timer : -1))}</select>
-          <input name="custom-timer" type="number" min="1" max="600" inputmode="numeric" class="field"
-            aria-label="秒数を入力" value="${settings.timer || 15}" ${[0,3,5,10].includes(settings.timer) ? 'hidden' : ''}></label>
-          <label class="field-label">正解時の次の問題へ<select name="auto" class="field">${options([[0,'手動'],[300,'0.3秒後'],[500,'0.5秒後'],[1000,'1秒後']],settings.auto)}</select></label>
-          </div>
-        </section>
+function setup(canResume) {
+  return `<form id="setup-form" class="panel practice-form">
+      <fieldset><legend>出題対象</legend>${segments('type',[['all','すべて'],['idiom','英熟語'],['grammar','英文法']],settings.type)}</fieldset>
+      <div class="practice-filters">
+        <div class="field-label"><span id="unit-label">Unit</span>
+          ${button('<span id="unit-summary"></span><span aria-hidden="true">⌄</span>', 'open-units', 'outline unit-trigger',
+            'aria-haspopup="dialog" aria-labelledby="unit-label unit-summary"')}</div>
+        <label class="field-label">学習状況
+          <select class="field" name="mode">${options([['all','すべて'],['new','未学習'],['review','要復習'],
+            ['unmastered','未習得'],['mastered','習得済み'],['favorite','お気に入り']],settings.mode)}</select></label>
       </div>
-      <aside class="panel start-box"><p class="eyebrow">今回の練習</p><p class="start-count"><strong id="set-total">—</strong> 問</p>
-        <p id="pool-info" class="muted" aria-live="polite"></p>
-        <button class="btn primary fill" type="submit" id="start-button">スタート ${icon('arrow')}</button>
-        ${quiz && !quiz.finished ? button('進行中の練習を再開','resume','outline fill') : ''}</aside>
+      <div class="count-field">
+        <div class="count-heading"><label for="question-count">問題数</label><output id="set-total" for="question-count"></output></div>
+        <div class="count-controls">
+          ${button('−','count-down','outline stepper','aria-label="問題数を1問減らす"')}
+          <div class="range-wrap">
+            <input type="range" id="question-count" name="count" min="1" max="100" step="1" value="${settings.count}">
+            <div class="count-limits" aria-hidden="true"><span>1問</span><span id="max-count">100問</span></div>
+          </div>
+          ${button('＋','count-up','outline stepper','aria-label="問題数を1問増やす"')}
+        </div>
+      </div>
+      <p id="pool-info" class="hint" role="status"></p>
+      <button class="btn primary fill start-button" type="submit" id="start-button"><span id="start-label">スタート</span> ${icon('arrow')}</button>
+      ${canResume ? button('練習の続きから','resume','outline fill') : ''}
     </form>`;
 }
 
-function setupValues() {
-  const form = document.querySelector('#setup-form');
-  const values = new FormData(form);
-  const count = values.get('count') === 'custom' ? (values.get('custom') || '1') : values.get('count');
-  const timer = Number(values.get('timer'));
-  return {type:values.get('type'),from:values.get('from'),to:values.get('to'),
-    units:values.getAll('unit').map(Number), mode:values.get('mode'),count,order:values.get('order'),
-    timer:timer < 0 ? Math.min(600,Math.max(1, Number(values.get('custom-timer')) || 1)) : timer,
-    auto:Number(values.get('auto'))};
+function unitSummary() {
+  const selected = [...settings.units].sort((a,b) => a-b);
+  if (!selected.length) return '全Unit';
+  if (selected.length === 1) return 'Unit ' + selected[0];
+  if (selected.every((id,i) => id === selected[0]+i)) return 'Unit ' + selected[0] + '〜' + selected.at(-1);
+  if (selected.length <= 3) return 'Unit ' + selected.join('・');
+  return selected.length + '個のUnit';
 }
 
 function refreshSetup() {
   const form = document.querySelector('#setup-form');
-  form.querySelector('#custom-wrap').hidden = form.elements.count.value !== 'custom';
-  form.elements.custom.disabled = form.elements.count.value !== 'custom';
-  form.elements['custom-timer'].hidden = form.elements.timer.value !== '-1';
-  form.elements['custom-timer'].disabled = form.elements.timer.value !== '-1';
-  const next = setupValues();
-  form.querySelector('#unit-summary').textContent = next.units.length ? `Unitを選択（${next.units.length}件）` : 'Unitを選択（全範囲）';
-  const rangeError = next.from && next.to && Number(next.from) > Number(next.to);
-  const pool = rangeError ? [] : filterQuestions(book,next,records,data.favorites);
-  const count = questionCount(next,pool.length);
-  form.querySelector('#set-total').textContent = integer.format(count);
-  form.querySelector('#pool-info').textContent = rangeError ? '開始番号を終了番号以下にしてください。' :
-    pool.length ? `${integer.format(pool.length)}問から出題` : '条件に合う問題がありません。';
-  form.querySelector('#start-button').disabled = !count;
+  const pool = filterQuestions(book,settings,records,data.favorites);
+  const max = Math.min(100,pool.length);
+  const count = questionCount(settings,pool.length);
+  const slider = form.elements.count;
+  slider.max = Math.max(1,max);
+  slider.value = Math.max(1,count);
+  slider.disabled = max <= 1;
+  slider.setAttribute('aria-valuetext',count + '問');
+  slider.style.setProperty('--range-progress',max > 1 ? (count-1)*100/(max-1)+'%' : '0%');
+  form.querySelector('[data-action="count-down"]').disabled = count <= 1;
+  form.querySelector('[data-action="count-up"]').disabled = count >= max;
+  form.querySelector('#unit-summary').textContent = unitSummary();
+  form.querySelector('#set-total').textContent = count + '問';
+  form.querySelector('#max-count').textContent = Math.max(max,1) + '問';
+  form.querySelector('#pool-info').textContent = max ? '' : '条件に合う問題がありません。';
+  form.querySelector('#start-label').textContent = count ? count + '問でスタート' : 'スタート';
+  form.querySelector('#start-button').disabled = count === 0;
+}
+
+function unitDialog() {
+  const root = document.querySelector('#dialog-root');
+  const selected = new Set(settings.units);
+  root.innerHTML = `<dialog id="unit-dialog" aria-labelledby="unit-title">
+    <header class="unit-dialog-header"><h2 id="unit-title">Unitを選択</h2>${button('閉じる','close-units','link','autofocus')}</header>
+    <div class="unit-tools">${button('全選択','select-all-units','outline')}${button('全解除','clear-units','outline')}</div>
+    <div class="unit-grid">${book.units.map(unit => `<label class="unit-cell">
+      <input type="checkbox" name="unit" value="${unit.unit}" aria-label="Unit ${unit.unit} ${escape(unit.title)}"
+        ${checked(!selected.size || selected.has(unit.unit))}>
+      <span>Unit ${unit.unit}</span></label>`).join('')}</div>
+    <div class="unit-footer"><p id="unit-total" class="hint" role="status"></p>${button('完了','apply-units','primary fill')}</div>
+  </dialog>`;
+  const dialog = root.querySelector('dialog');
+  dialog.showModal();
+  refreshUnits(dialog);
+}
+
+function selectedUnits(dialog) {
+  return [...dialog.querySelectorAll('input:checked')].map(input => Number(input.value));
+}
+
+function refreshUnits(dialog) {
+  const units = selectedUnits(dialog);
+  const poolSize = units.length ? filterQuestions(book,{...settings,units},records,data.favorites).length : 0;
+  dialog.querySelector('#unit-total').textContent = units.length + '個のUnit · 対象 ' + integer.format(poolSize) + '問';
+  dialog.querySelector('[data-action="apply-units"]').disabled = units.length === 0;
 }
 
 function start(items, configuration) {
   if (!items.length) return;
-  pauseClock();
   settings = configuration;
   quiz = {questions:items.map(item => ({id:item.id, choices:makeChoices(book,item)})),
-    index:0, responses:[], finished:false, settings:{timer:configuration.timer, auto:configuration.auto},
-    remaining:configuration.timer * 1000, elapsed:0};
+    index:0, responses:[], finished:false, elapsed:0, totalElapsed:0};
   navigate('quiz');
 }
 
@@ -285,22 +290,22 @@ function explanation(item) {
 
 function quizScreen() {
   const question = activeQuestion();
-  if (!question) return setup();
+  if (!question) return home();
   const item = book.byId.get(question.id);
   const response = activeResponse();
   const count = quiz.questions.length;
-  const correct = quiz.responses.filter(a => a.outcome === 'correct').length;
   const success = response?.outcome === 'correct';
+  const details = response ? explanation(item) : '';
   const feedback = response ? `<section class="feedback ${success ? 'success' : 'review'}">
     <p tabindex="-1" id="feedback-heading" role="status" class="feedback-state">${icon(success?'check':'cross')} ${outcomeLabel[response.outcome]}</p>
     ${!success ? `<p class="answer-emphasis">${escape(item.japanese)}</p>` : ''}
     ${response.choice >= 0 && !success && question.choices[response.choice].id ?
       `<p class="muted">選んだ訳に対応する表現　<span lang="en">${escape(book.byId.get(question.choices[response.choice].id)?.english)}</span></p>` : ''}
-    ${!success || !quiz.settings.auto ? explanation(item) : ''}</section>` : '';
+    ${details ? `<details class="feedback-details"><summary>例文・解説</summary>${details}</details>` : ''}</section>` : '';
   return `<div class="quiz-container">
     <div class="quiz-top">${button(icon('back')+' 中断','home','link')}
-      <span>正解 <strong>${correct}</strong></span>${quiz.settings.timer ? '<span id="clock" aria-label="残り時間"></span>' : ''}</div>
-    <div class="progress-head"><span>問題 <strong>${quiz.index+1}</strong><em> / ${count}</em></span></div>
+      <span class="quiz-position">問題 <strong>${quiz.index+1}</strong> / ${count}</span>
+      <time id="clock" aria-label="経過時間">00:00</time></div>
     <progress max="${count}" value="${quiz.responses.length}" aria-label="解答済みの問題数"></progress>
     <section class="prompt"><div class="prompt-meta"><p>${kind[item.type]} <b>·</b> No.${item.number} <b>·</b> Unit ${item.unit}</p>${favoriteButton(item)}</div>
       <h1 tabindex="-1" lang="en">${escape(item.english)}</h1>
@@ -313,60 +318,54 @@ function quizScreen() {
         ${correctChoice || wrongChoice ? `<span class="choice-state">${correctChoice ? '✓ 正解' : '× 選択'}</span>` : ''}</button>`;
     }).join('')}</div>
     ${feedback}
-    <div class="quiz-bottom">${response ? button((quiz.index+1 === count ? '結果を見る' : '次の問題')+' '+icon('arrow'),'next','primary') :
-      button('わからない','skip','outline')}</div>
-    <p class="keyboard muted">キーボード　1–4で解答 ・ Enterで次へ</p>
+    <div class="quiz-bottom"><div class="quiz-actions">
+      ${response ? button((quiz.index+1 === count ? '結果を見る' : '次の問題へ')+' '+icon('arrow'),'next','primary fill') :
+        button('わからない','skip','outline fill')}</div></div>
   </div>`;
+}
+
+function currentSegment() {
+  return clockStarted === null ? 0 : performance.now() - clockStarted;
 }
 
 function paintClock() {
   const element = document.querySelector('#clock');
   if (!element || !quiz) return;
-  const remaining = activeResponse() ? quiz.remaining :
-    Math.max(0, quiz.remaining - (answerStarted ? Date.now() - answerStarted : 0));
-  element.textContent = Math.ceil(remaining / 1000) + '秒';
-  element.classList.toggle('short', remaining <= 3000);
-  if (!remaining && !activeResponse() && view === 'quiz') answer(-1,'timeout');
+  const seconds = Math.floor((quiz.totalElapsed + currentSegment()) / 1000);
+  const minutes = String(Math.floor(seconds / 60)).padStart(2,'0');
+  element.textContent = minutes + ':' + String(seconds % 60).padStart(2,'0');
 }
 
 function pauseClock() {
   clearInterval(clock);
-  clearTimeout(advanceTimer);
-  if (quiz && answerStarted && !activeResponse()) {
-    const elapsed = Math.max(0,Date.now()-answerStarted);
-    quiz.elapsed += elapsed;
-    if (quiz.settings.timer) quiz.remaining = Math.max(0,quiz.remaining-elapsed);
+  if (quiz && clockStarted !== null) {
+    const elapsed = currentSegment();
+    quiz.totalElapsed += elapsed;
+    if (!activeResponse()) quiz.elapsed += elapsed;
   }
-  answerStarted = 0;
+  clockStarted = null;
 }
 
 function resumeClock() {
-  if (!quiz || quiz.finished || activeResponse()) return;
-  answerStarted = Date.now();
-  if (quiz.settings.timer) clock = setInterval(paintClock,100);
+  if (!quiz || quiz.finished || document.hidden || clockStarted !== null) return;
+  clockStarted = performance.now();
+  clock = setInterval(paintClock,200);
 }
 
-function answer(choice, forced) {
+function answer(choice) {
   if (view !== 'quiz' || !quiz || quiz.finished || activeResponse()) return;
   const question = activeQuestion();
-  if (!forced && !question.choices[choice]) return;
+  if (choice !== -1 && !question.choices[choice]) return;
   pauseClock();
-  if (!forced && quiz.settings.timer && !quiz.remaining) {
-    forced = 'timeout';
-    choice = -1;
-  }
-  const outcome = forced || (question.choices[choice].id === question.id ? 'correct' : 'wrong');
+  const outcome = choice === -1 ? 'skip' : (question.choices[choice].id === question.id ? 'correct' : 'wrong');
   const attempt = {id:question.id,time:Date.now(),ms:quiz.elapsed,outcome};
   quiz.responses.push({...attempt,choice});
   data.attempts.push(attempt);
   records = analyze(data.attempts);
   save();
+  resumeClock();
   render();
-  if (outcome === 'correct' && quiz.settings.auto) {
-    advanceTimer = setTimeout(nextQuestion,quiz.settings.auto);
-  } else {
-    document.querySelector('#feedback-heading')?.focus();
-  }
+  document.querySelector('#feedback-heading')?.focus({preventScroll:true});
 }
 
 function nextQuestion() {
@@ -382,7 +381,6 @@ function nextQuestion() {
   }
   quiz.index++;
   quiz.elapsed = 0;
-  quiz.remaining = quiz.settings.timer * 1000;
   navigate('quiz');
 }
 
@@ -398,12 +396,12 @@ function result() {
   const correct = responses.filter(row => row.outcome === 'correct').length;
   const wrong = responses.filter(row => row.outcome === 'wrong').length;
   const skip = responses.filter(row => row.outcome === 'skip').length;
-  const timeout = total-correct-wrong-skip;
+  const timeout = responses.filter(row => row.outcome === 'timeout').length;
   const time = responses.reduce((sum,row) => sum+row.ms,0);
   return `${title('RESULTS','練習結果')}
     <section class="result-hero panel"><div><span>正答率</span><strong>${percent(correct,total)}</strong><p>${correct} / ${total}問 正解</p></div>
     <div class="result-breakdown"><span>不正解 <b>${wrong}</b></span><span>わからない <b>${skip}</b></span>
-      <span>時間切れ <b>${timeout}</b></span><span>解答時間 <b>${duration(time)}</b></span><span>平均 <b>${(time/total/1000).toFixed(1)}秒</b></span></div></section>
+      ${timeout ? `<span>時間切れ <b>${timeout}</b></span>` : ''}<span>合計解答時間 <b>${duration(time)}</b></span><span>平均 <b>${(time/total/1000).toFixed(1)}秒</b></span></div></section>
     <div class="result-actions">
       ${button('正解できなかった問題を解き直す','retry-wrong','primary',correct === total ? 'disabled' : '')}
       ${button('同じ問題に再挑戦','retry-all','outline')}${button('同じ条件で出題','restart','outline')}
@@ -488,7 +486,7 @@ function history() {
       ${review.length ? button('復習を設定 '+icon('arrow'),'review','link') : ''}</div>
       ${review.length ? review.map(item =>
         `<p class="review-summary"><span lang="en">${escape(item.english)}</span><span>${escape(item.japanese)}</span></p>`).join('') :
-        '<p class="muted">直近で不正解、わからない、または時間切れの問題がここに表示されます。</p>'}</section>
+        '<p class="muted">正解できなかった問題がここに表示されます。</p>'}</section>
     <section class="panel unit-progress"><h2>Unit別の進み具合</h2><div class="table-wrap"><table>
       <thead><tr><th>Unit</th><th>タイトル</th><th>学習済み</th><th>習得済み</th></tr></thead>
       <tbody>${units}</tbody></table></div></section>`;
@@ -526,7 +524,7 @@ function wordDetail(item) {
       ${button('閉じる','close-word','link')}</header>
     <h2 lang="en">${escape(item.english)}</h2><p class="answer-emphasis">${escape(item.japanese)}</p>
     ${explanation(item)}
-    <section class="word-stats">${badge(record)}<p>正解 ${record?.correct||0} · 不正解 ${record?.wrong||0} · わからない ${record?.skip||0} · 時間切れ ${record?.timeout||0}</p>
+    <section class="word-stats">${badge(record)}<p>正解 ${record?.correct||0} · 不正解 ${record?.wrong||0} · わからない ${record?.skip||0}${record?.timeout ? ` · 時間切れ ${record.timeout}` : ''}</p>
     ${attempts.length ? `<p>正答率 ${percent(record.correct,attempts.length)} · 連続正解 ${record.streak}回 · 平均 ${(ms/attempts.length/1000).toFixed(1)}秒</p>
       <details><summary>解答履歴（${attempts.length}件）</summary><ul>${[...attempts].reverse().map(row => `<li>
         ${dateLabel.format(row.time)}　${outcomeLabel[row.outcome]}　${(row.ms/1000).toFixed(1)}秒</li>`).join('')}</ul></details>` :
@@ -623,11 +621,11 @@ function showWord(id) {
 function repeat(onlyIncorrect) {
   const items = quiz.responses.filter(row => !onlyIncorrect || row.outcome !== 'correct')
     .map(row => book.byId.get(row.id));
-  start(items,settings);
+  start(shuffle(items),settings);
 }
 
 function startConfigured(configuration) {
-  const items = orderQuestions(filterQuestions(book,configuration,records,data.favorites),configuration.order);
+  const items = shuffle(filterQuestions(book,configuration,records,data.favorites));
   start(items.slice(0,questionCount(configuration,items.length)),configuration);
 }
 
@@ -650,22 +648,48 @@ app.addEventListener('click',async event => {
   const element = event.target.closest('[data-action]');
   if (!element || busy || element.disabled || element.getAttribute('aria-disabled') === 'true') return;
   const {action,id,index} = element.dataset;
-  if (['home','setup','history','library','settings'].includes(action)) {
+  if (['home','history','library','settings'].includes(action)) {
     navigate(action);
     return;
   }
   switch (action) {
     case 'resume': if (quiz && !quiz.finished) navigate('quiz'); break;
     case 'answer': answer(Number(index)); break;
-    case 'skip': answer(-1,'skip'); break;
+    case 'skip': answer(-1); break;
     case 'next': nextQuestion(); break;
     case 'retry-all': repeat(false); break;
     case 'retry-wrong': repeat(true); break;
     case 'restart': startConfigured(settings); break;
     case 'review':
-      settings = {...settings,type:'all',units:[],from:'',to:'',mode:'review',count:'all'};
-      navigate('setup');
+      settings = {...settings,type:'all',units:[],mode:'review'};
+      navigate('home');
       break;
+    case 'count-down':
+    case 'count-up': {
+      const slider = document.querySelector('#question-count');
+      settings = {...settings,count:Number(slider.value)+(action === 'count-up' ? 1 : -1)};
+      refreshSetup();
+      save();
+      break;
+    }
+    case 'open-units': unitDialog(); break;
+    case 'close-units': document.querySelector('#unit-dialog').close(); break;
+    case 'select-all-units':
+    case 'clear-units': {
+      const dialog = document.querySelector('#unit-dialog');
+      dialog.querySelectorAll('input').forEach(input => { input.checked = action === 'select-all-units'; });
+      refreshUnits(dialog);
+      break;
+    }
+    case 'apply-units': {
+      const dialog = document.querySelector('#unit-dialog');
+      const units = selectedUnits(dialog);
+      settings = {...settings,units:units.length === book.units.length ? [] : units};
+      dialog.close();
+      refreshSetup();
+      save();
+      break;
+    }
     case 'favorite': toggleFavorite(element); break;
     case 'import': document.querySelector('#book-input').click(); break;
     case 'restore': document.querySelector('#backup-input').click(); break;
@@ -694,15 +718,16 @@ app.addEventListener('click',async event => {
 app.addEventListener('submit', event => {
   if (event.target.id !== 'setup-form') return;
   event.preventDefault();
-  const configuration = setupValues();
-  if (configuration.from && configuration.to && Number(configuration.from) > Number(configuration.to)) return;
-  if (quiz && !quiz.finished && quiz.responses.length &&
+  if (quiz && !quiz.finished &&
       !window.confirm('進行中の練習を終了して、新しい練習を開始しますか？ 解答済みの記録は残ります。')) return;
-  startConfigured(configuration);
+  startConfigured(settings);
 });
 
 app.addEventListener('input', event => {
-  if (event.target.closest('#setup-form')) refreshSetup();
+  if (event.target.id === 'question-count') {
+    settings = {...settings,count:Number(event.target.value)};
+    refreshSetup();
+  }
   if (event.target.id === 'search') {
     query = event.target.value;
     page = 0;
@@ -712,6 +737,12 @@ app.addEventListener('input', event => {
 
 app.addEventListener('change', async event => {
   const input = event.target;
+  if (input.closest('#setup-form') && ['type','mode','count'].includes(input.name)) {
+    settings = {...settings,[input.name]:input.name === 'count' ? Number(input.value) : input.value};
+    refreshSetup();
+    save();
+  }
+  if (input.name === 'unit' && input.closest('#unit-dialog')) refreshUnits(input.closest('dialog'));
   if (input.id === 'list-mode') {
     listMode = input.value;
     page = 0;
@@ -757,12 +788,18 @@ document.addEventListener('keydown',event => {
   }
 });
 
-window.addEventListener('pagehide',() => {
-  if (view === 'quiz' && quiz && !quiz.finished) {
-    pauseClock();
-    save();
-  }
+function savePausedQuiz() {
+  if (view !== 'quiz' || !quiz || quiz.finished || clockStarted === null) return;
+  pauseClock();
+  save();
+}
+
+document.addEventListener('visibilitychange',() => {
+  if (view !== 'quiz') return;
+  if (document.hidden) savePausedQuiz();
+  else resumeClock();
 });
+window.addEventListener('pagehide',savePausedQuiz);
 window.addEventListener('pageshow', event => {
   if (event.persisted && view === 'quiz') resumeClock();
 });

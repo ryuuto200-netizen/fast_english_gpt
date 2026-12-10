@@ -1,7 +1,6 @@
 const types = new Set(['idiom', 'grammar']);
 const outcomes = new Set(['correct', 'wrong', 'skip', 'timeout']);
-export const defaults = { type: 'all', from: '', to: '', units: [], count: '20', order: 'random',
-  mode: 'all', timer: 0, auto: 500 };
+export const defaults = {type:'all',units:[],count:20,mode:'all'};
 
 export function validateBook(data) {
   if (!Array.isArray(data?.items) || !Array.isArray(data?.units) || !data.items.length) {
@@ -176,8 +175,6 @@ export function filterQuestions(book, settings, records, favorites) {
   return book.items.filter(item => {
     if (settings.type !== 'all' && settings.type !== item.type) return false;
     if (settings.units.length && !settings.units.includes(item.unit)) return false;
-    if (settings.from && item.number < Number(settings.from)) return false;
-    if (settings.to && item.number > Number(settings.to)) return false;
     const state = status(records.get(item.id));
     if (settings.mode === 'favorite') return favorites.includes(item.id);
     if (settings.mode === 'unmastered') return state !== 'mastered';
@@ -185,13 +182,13 @@ export function filterQuestions(book, settings, records, favorites) {
   });
 }
 
-export function questionCount(settings, length) {
-  return settings.count === 'all' ? length : Math.min(length, Math.max(1, Math.floor(Number(settings.count) || 1)));
+export function limitCount(count) {
+  if (count === 'all') return 100;
+  return Math.min(100,Math.max(1,Math.floor(Number(count) || defaults.count)));
 }
 
-export function orderQuestions(items, order) {
-  return order === 'random' ? shuffle(items) :
-    [...items].sort((a,b) => a.type.localeCompare(b.type) || a.number - b.number);
+export function questionCount(settings, length) {
+  return Math.min(length,limitCount(settings.count));
 }
 
 export function validateBackup(data, knownIds) {

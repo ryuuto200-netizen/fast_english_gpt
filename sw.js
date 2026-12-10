@@ -1,10 +1,10 @@
-const cacheName = 'fast-english-v1';
+const cacheName = 'fast-english-v2';
 const files = ['./', './index.html', './manifest.webmanifest', './assets/icon.svg', './assets/icon.png',
-  './assets/icon-large.png', './assets/style.css', './assets/app.js', './assets/quiz.js',
+  './assets/icon-large.png', './assets/style.css?v=2', './assets/app.js?v=2', './assets/quiz.js?v=2',
   './assets/storage.js', './assets/demo.js'];
 
 self.addEventListener('install', event => {
-  event.waitUntil(caches.open(cacheName).then(cache => cache.addAll(files)));
+  event.waitUntil(caches.open(cacheName).then(cache => cache.addAll(files.map(path => new Request(new URL(path,self.location.href),{cache:'reload'})))));
 });
 
 self.addEventListener('activate', event => {
