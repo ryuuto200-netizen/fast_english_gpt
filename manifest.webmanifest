@@ -1,0 +1,15 @@
+{
+  "id": "./",
+  "name": "Fast English",
+  "short_name": "Fast English",
+  "lang": "ja",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f5f6fa",
+  "theme_color": "#152038",
+  "icons": [
+    {"src": "./assets/icon.png", "sizes": "192x192", "type": "image/png"},
+    {"src": "./assets/icon-large.png", "sizes": "512x512", "type": "image/png"}
+  ]
+}
